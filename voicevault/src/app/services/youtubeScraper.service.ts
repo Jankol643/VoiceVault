@@ -1,176 +1,152 @@
 // src/app/services/youtubeScraper.service.ts
 import 'server-only';
+import { Browser } from "puppeteer";
+import { ProxyRotationService } from "./proxy-rotation";
+import { logger } from '@/app/services/LoggerService';
+import path from 'path';
+import { PageFetcher } from '@/app/services/pageFetcher.service';
 
-import puppeteer, { Browser, Page } from "puppeteer";
+// Global configuration
+const CONFIG = {
+    // Delay configuration
+    INITIAL_DELAY_MS: 2000,
+    BETWEEN_PAGES_DELAY_MS: 3000,
+    BETWEEN_PAGES_JITTER_MS: 2000,
+    REQUEST_DELAY_MS: 100,
+
+    // Scraping limits
+    MAX_PAGES: 20,
+    MAX_CONCURRENT_REQUESTS: 10,
+    MAX_REQUESTS_PER_MINUTE: 60,
+
+    // Timeouts
+    PAGE_LOAD_TIMEOUT: 120000,
+    SELECTOR_TIMEOUT: 50000, // Reduced from 30000 to 10000
+    PROXY_RETRY_COUNT: 5,
+    DEBUG_MODE: true,
+
+    // Proxy configuration
+    PROXY_HEALTH_CHECK_TIMEOUT: 10000,
+
+    // Debugging
+    SAVE_HTML_FOR_DEBUGGING: true,
+    DEBUG_HTML_DIR: path.join(process.cwd(), 'debug_html')
+};
+
+// Generate a correlation ID for tracking the entire scraping session
+function generateCorrelationId(): string {
+    return `scrape_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+}
 
 export class YoutubeScraperService {
-    private static browser: Browser | null = null;
+    private browser: Browser | null = null;
+    private proxyService: ProxyRotationService | null = null;
+    private correlationId: string = generateCorrelationId();
+    public pageFetcher: PageFetcher;
 
     /**
-     * Initialize Puppeteer browser instance
+     * Initialize ProxyRotationService
      */
-    private static async getBrowser(): Promise<Browser> {
-        if (!this.browser) {
-            this.browser = await puppeteer.launch({
-                headless: 'new',
-                args: [
-                    '--no-sandbox',
-                    '--disable-setuid-sandbox',
-                    '--disable-dev-shm-usage',
-                    '--disable-accelerated-2d-canvas',
-                    '--disable-gpu',
-                    '--window-size=1920,1080',
-                    '--disable-web-security',
-                    '--disable-features=IsolateOrigins,site-per-process'
-                ],
-                defaultViewport: {
-                    width: 1920,
-                    height: 1080
-                }
+    constructor() {
+        logger.debug('Initializing ProxyRotationService', null, {
+            correlationId: this.correlationId,
+            service: 'YoutubeScraperService'
+        });
+
+        if (!this.proxyService) {
+            logger.debug('Creating new ProxyRotationService instance', {
+                maxRequestsPerMinute: CONFIG.MAX_REQUESTS_PER_MINUTE,
+                maxConcurrentRequests: CONFIG.MAX_CONCURRENT_REQUESTS,
+                delayBetweenRequestsMs: CONFIG.REQUEST_DELAY_MS,
+                healthCheckTimeoutMs: CONFIG.PROXY_HEALTH_CHECK_TIMEOUT
+            }, { correlationId: this.correlationId });
+
+            this.proxyService = new ProxyRotationService({
+                maxRequestsPerMinute: CONFIG.MAX_REQUESTS_PER_MINUTE,
+                maxConcurrentRequests: CONFIG.MAX_CONCURRENT_REQUESTS,
+                delayBetweenRequestsMs: CONFIG.REQUEST_DELAY_MS,
+                healthCheckTimeoutMs: CONFIG.PROXY_HEALTH_CHECK_TIMEOUT
             });
         }
-        return this.browser;
-    }
 
-    /**
-     * Close the browser instance
-     */
-    public static async closeBrowser(): Promise<void> {
-        if (this.browser) {
-            await this.browser.close();
-            this.browser = null;
-        }
-    }
-
-    /**
-     * Fetch page HTML using Puppeteer
-     */
-    private static async fetchPage(url: string): Promise<string> {
-        let browser: Browser | null = null;
-        let page: Page | null = null;
-
-        try {
-            browser = await this.getBrowser();
-            page = await browser.newPage();
-
-            // Set realistic headers and viewport
-            await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36');
-            await page.setViewport({ width: 1920, height: 1080 });
-
-            // Set extra headers
-            await page.setExtraHTTPHeaders({
-                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
-                'Accept-Language': 'en-US,en;q=0.5',
-                'Accept-Encoding': 'gzip, deflate, br',
-                'DNT': '1',
-                'Connection': 'keep-alive',
-                'Upgrade-Insecure-Requests': '1',
-                'Sec-Fetch-Dest': 'document',
-                'Sec-Fetch-Mode': 'navigate',
-                'Sec-Fetch-Site': 'none',
-                'Sec-Fetch-User': '?1',
-                'Cache-Control': 'max-age=0'
-            });
-
-            // Block unnecessary resources to speed up loading
-            await page.setRequestInterception(true);
-            page.on('request', (req) => {
-                const resourceType = req.resourceType();
-                if (resourceType === 'image' || resourceType === 'stylesheet' || resourceType === 'font' || resourceType === 'media') {
-                    req.abort();
-                } else {
-                    req.continue();
-                }
-            });
-
-            console.log(`Navigating to: ${url}`);
-
-            // Navigate with longer timeout for YouTube
-            await page.goto(url, {
-                waitUntil: 'networkidle2',
-                timeout: 60000
-            });
-
-            // Wait for video content to load
-            await page.waitForSelector('ytd-rich-grid-renderer, ytd-item-section-renderer, #contents', {
-                timeout: 30000
-            });
-
-            // Scroll to load more content (for infinite scroll)
-            await this.autoScroll(page);
-
-            // Get the page HTML
-            const html = await page.content();
-
-            return html;
-        } catch (error) {
-            console.error('Error fetching page with Puppeteer:', error);
-
-            // Try to get HTML even if some elements didn't load
-            if (page) {
-                try {
-                    return await page.content();
-                } catch (e) {
-                    throw error;
-                }
-            }
-            throw error;
-        } finally {
-            // Close the page, but keep browser open for reuse
-            if (page && !page.isClosed()) {
-                await page.close();
-            }
-        }
-    }
-
-    /**
-     * Auto-scroll to load more content on infinite scroll pages
-     */
-    private static async autoScroll(page: Page): Promise<void> {
-        await page.evaluate(async () => {
-            await new Promise<void>((resolve) => {
-                let totalHeight = 0;
-                const distance = 500;
-                const timer = setInterval(() => {
-                    const scrollHeight = document.body.scrollHeight;
-                    window.scrollBy(0, distance);
-                    totalHeight += distance;
-
-                    if (totalHeight >= scrollHeight || totalHeight > 5000) {
-                        clearInterval(timer);
-                        setTimeout(resolve, 1000); // Wait for content to load
-                    }
-                }, 200);
-            });
+        this.pageFetcher = new PageFetcher(
+            {
+                PROXY_RETRY_COUNT: CONFIG.PROXY_RETRY_COUNT,
+                PAGE_LOAD_TIMEOUT: CONFIG.PAGE_LOAD_TIMEOUT,
+                SELECTOR_TIMEOUT: CONFIG.SELECTOR_TIMEOUT,
+                DEBUG_MODE: true
+            },
+            this.correlationId
+        );
+        logger.debug('ProxyRotationService initialized', null, {
+            correlationId: this.correlationId
         });
     }
 
-    /**
-     * Improved video URL extraction that handles YouTube's data structure better
-     */
-    private static extractVideoUrlsFromHtml(html: string): string[] {
+    private extractVideoUrlsFromHtml(html: string): string[] {
         const videoUrls: Set<string> = new Set();
 
-        // Method 1: Look for video links in href attributes
-        const videoIdRegex = /"videoId":"([A-Za-z0-9_-]{11})"/g;
+        // Method 1: Look for videoId in the JSON structure (most reliable)
+        // This handles cases like: "videoId":"cp75WxUgxpU" and "videoId":"I91Ye2aIbhY"
+        const videoIdRegex = /"videoId"\s*:\s*"([A-Za-z0-9_-]{11})"/g;
         let match;
         while ((match = videoIdRegex.exec(html)) !== null) {
             const videoId = match[1];
             videoUrls.add(`https://www.youtube.com/watch?v=${videoId}`);
         }
 
-        // Method 2: Look for shorts IDs
-        const shortsRegex = /"shortVideoId":"([A-Za-z0-9_-]{11})"/g;
-        while ((match = shortsRegex.exec(html)) !== null) {
-            const videoId = match[1];
-            videoUrls.add(`https://www.youtube.com/shorts/${videoId}`);
+        // Method 2: Look for serializedShareEntity (base64 encoded IDs)
+        // This handles: "serializedShareEntity":"CgtjcDc1V3hVZ3hwVQ%3D%3D"
+        const serializedShareRegex = /"serializedShareEntity"\s*:\s*"([^"]*)"/g;
+        while ((match = serializedShareRegex.exec(html)) !== null) {
+            try {
+                const decoded = decodeURIComponent(match[1]);
+                // Base64 decode and extract 11-character ID
+                const decodedStr = atob(decoded);
+                // The ID is typically the last part of the decoded string
+                const idMatch = decodedStr.match(/[A-Za-z0-9_-]{11}$/);
+                if (idMatch) {
+                    videoUrls.add(`https://www.youtube.com/watch?v=${idMatch[0]}`);
+                }
+            } catch (e) {
+                // Skip if decoding fails
+            }
         }
 
-        // Method 3: Look for video URLs in href attributes
-        const urlRegex = /href="(\/watch\?v=[A-Za-z0-9_-]{11})"/g;
-        while ((match = urlRegex.exec(html)) !== null) {
-            const href = match[1];
-            videoUrls.add(`https://www.youtube.com${href}`);
+        // Method 3: Look for params that might contain video IDs
+        // This handles: "params":"-gYNCgtjcDc1V3hVZ3hwVQ%3D%3D"
+        const paramsRegex = /"params"\s*:\s*"([^"]*)"/g;
+        while ((match = paramsRegex.exec(html)) !== null) {
+            try {
+                const decoded = decodeURIComponent(match[1]);
+                // Try to extract an 11-character ID from the decoded params
+                const idMatch = decoded.match(/[A-Za-z0-9_-]{11}/);
+                if (idMatch) {
+                    videoUrls.add(`https://www.youtube.com/watch?v=${idMatch[0]}`);
+                }
+            } catch (e) {
+                // Skip if decoding fails
+            }
+        }
+
+        // Method 4: Look for video IDs in thumbnail URLs
+        // This handles: https://i.ytimg.com/vi/I91Ye2aIbhY/hqdefault.jpg
+        const thumbnailRegex = /i\.ytimg\.com\/vi\/([A-Za-z0-9_-]{11})/g;
+        while ((match = thumbnailRegex.exec(html)) !== null) {
+            const videoId = match[1];
+            videoUrls.add(`https://www.youtube.com/watch?v=${videoId}`);
+        }
+
+        // Method 5: Look for any standalone 11-character YouTube ID pattern
+        // More restrictive than your original to avoid false positives
+        const standaloneIdRegex = /(?:"|'|\/|v=)([A-Za-z0-9_-]{11})(?:"|'|\/|&|$)/g;
+        while ((match = standaloneIdRegex.exec(html)) !== null) {
+            const videoId = match[1];
+            // Additional validation: check if it's likely a YouTube ID
+            // YouTube IDs are base64url encoded (A-Z, a-z, 0-9, _, -)
+            if (/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
+                videoUrls.add(`https://www.youtube.com/watch?v=${videoId}`);
+            }
         }
 
         return Array.from(videoUrls);
@@ -179,7 +155,7 @@ export class YoutubeScraperService {
     /**
      * Improved continuation token extraction
      */
-    private static extractContinuationToken(html: string): string | null {
+    private extractContinuationToken(html: string): string | null {
         try {
             // Look for continuation token in various formats
             const patterns = [
@@ -200,20 +176,22 @@ export class YoutubeScraperService {
 
             return null;
         } catch (error) {
-            console.error('Error extracting continuation token:', error);
+            logger.error('Error extracting continuation token:', error);
             return null;
         }
     }
 
     /**
-     * Scrape videos from channel with pagination
+     * Enhanced scrapeChannelVideos with better error handling
      */
-    private static async scrapeChannelVideos(
+    private async scrapeChannelVideos(
         channelUrl: string,
         continuationToken: string | null = null
     ): Promise<{
         videoUrls: string[];
         continuationToken: string | null;
+        success: boolean;
+        error?: string;
     }> {
         try {
             let url = channelUrl;
@@ -229,145 +207,217 @@ export class YoutubeScraperService {
                 url = `${url}?view=0&sort=dd&shelf_id=0`;
             }
 
-            console.log(`Scraping videos from: ${url}`);
+            logger.debug(`Scraping videos from: ${url}`, null, {
+                correlationId: this.correlationId
+            });
 
-            const html = await this.fetchPage(url);
+            let html: string;
+            try {
+                html = await this.pageFetcher.fetchPage(url);
+            } catch (error) {
+                // Check if it's a proxy error that should trigger retry
+                if (error instanceof Error && error.message.includes('EMPTY_RESPONSE_FROM_PROXY')) {
+                    logger.warn(`Proxy returned empty response, marking as failed and retrying`, {
+                        url,
+                        error: error.message
+                    }, {
+                        correlationId: this.correlationId
+                    });
+
+                    return {
+                        videoUrls: [],
+                        continuationToken: null,
+                        success: false,
+                        error: 'PROXY_EMPTY_RESPONSE'
+                    };
+                }
+
+                // Re-throw other errors
+                throw error;
+            }
 
             // Parse the HTML to extract video URLs and continuation token
             const videoUrls = this.extractVideoUrlsFromHtml(html);
             const nextContinuationToken = this.extractContinuationToken(html);
 
-            console.log(`Found ${videoUrls.length} videos on this page`);
+            logger.debug(`Found ${videoUrls.length} videos on this page`, null, {
+                correlationId: this.correlationId
+            });
 
             return {
                 videoUrls,
-                continuationToken: nextContinuationToken
+                continuationToken: nextContinuationToken,
+                success: true
             };
         } catch (error) {
-            console.error('Error scraping channel videos:', error);
-            return { videoUrls: [], continuationToken: null };
+            logger.error('Error scraping channel videos:', error, {
+                url: channelUrl,
+                continuationToken
+            }, {
+                correlationId: this.correlationId
+            });
+
+            return {
+                videoUrls: [],
+                continuationToken: null,
+                success: false,
+                error: error instanceof Error ? error.message : 'Unknown error'
+            };
         }
     }
 
     /**
-     * Improved delay function with random jitter
+     * Delay function using global configuration
      */
-    private static delay(ms: number): Promise<void> {
+    private delay(ms: number): Promise<void> {
         // Add random jitter to avoid pattern detection
         const jitter = Math.random() * 1000;
         return new Promise(resolve => setTimeout(resolve, ms + jitter));
     }
 
     /**
-     * Enhanced getAllVideoUrls with better pagination handling
+     * Enhanced getAllVideoUrls with proxy error handling
      */
-    public static async getAllVideoUrls(channelUrl: string): Promise<string[]> {
+    public async getAllVideoUrls(channelUrl: string): Promise<string[]> {
         try {
-            console.log(`Starting to scrape videos from: ${channelUrl}`);
+            logger.debug(`Starting to scrape videos from: ${channelUrl}`, null, {
+                correlationId: this.correlationId
+            });
 
             // Get videos from the channel
             const videoUrls: Set<string> = new Set();
             let continuationToken: string | null = null;
             let hasMoreVideos = true;
             let safetyCounter = 0;
-            const maxPages = 20; // Reduced for safety
+            let consecutiveFailures = 0;
+            const MAX_CONSECUTIVE_FAILURES = 3;
 
             // Initial delay before starting
-            await this.delay(2000);
+            await this.delay(CONFIG.INITIAL_DELAY_MS);
 
-            while (hasMoreVideos && safetyCounter < maxPages) {
-                console.log(`Fetching page ${safetyCounter + 1}...`);
+            while (hasMoreVideos && safetyCounter < CONFIG.MAX_PAGES) {
+                logger.debug(`Fetching page ${safetyCounter + 1}...`, null, {
+                    correlationId: this.correlationId
+                });
 
                 const result = await this.scrapeChannelVideos(channelUrl, continuationToken);
 
-                // Add new video URLs
-                result.videoUrls.forEach(url => videoUrls.add(url));
+                if (result.success) {
+                    // Reset consecutive failures counter on success
+                    consecutiveFailures = 0;
 
-                if (result.continuationToken && result.videoUrls.length > 0) {
-                    continuationToken = result.continuationToken;
-                    console.log("Found continuation token for next page");
+                    // Add new video URLs
+                    result.videoUrls.forEach(url => videoUrls.add(url));
+
+                    if (result.continuationToken && result.videoUrls.length > 0) {
+                        continuationToken = result.continuationToken;
+                        logger.debug("Found continuation token for next page", null, {
+                            correlationId: this.correlationId
+                        });
+                    } else {
+                        hasMoreVideos = false;
+                        logger.debug("No more videos found or no continuation token", null, {
+                            correlationId: this.correlationId
+                        });
+                    }
                 } else {
-                    hasMoreVideos = false;
-                    console.log("No more videos found or no continuation token");
+                    // Handle failure
+                    consecutiveFailures++;
+                    logger.warn(`Failed to scrape page ${safetyCounter + 1} (attempt ${consecutiveFailures}/${MAX_CONSECUTIVE_FAILURES})`, {
+                        error: result.error
+                    }, {
+                        correlationId: this.correlationId
+                    });
+
+                    // If too many consecutive failures, stop
+                    if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+                        logger.error(`Too many consecutive failures (${consecutiveFailures}), stopping`, null, {
+                            correlationId: this.correlationId
+                        });
+                        break;
+                    }
+
+                    // If it's a proxy error, wait a bit longer before retry
+                    if (result.error === 'PROXY_EMPTY_RESPONSE') {
+                        logger.debug("Waiting longer due to proxy error...", null, {
+                            correlationId: this.correlationId
+                        });
+                        await this.delay(5000); // Wait 5 seconds for proxy rotation
+                    }
                 }
 
                 safetyCounter++;
 
                 // Add delay between pages to avoid rate limiting
                 if (hasMoreVideos) {
-                    console.log("Waiting before next page...");
-                    await this.delay(3000 + Math.random() * 2000); // 3-5 second delay
+                    logger.debug("Waiting before next page...", null, {
+                        correlationId: this.correlationId
+                    });
+                    await this.delay(
+                        CONFIG.BETWEEN_PAGES_DELAY_MS +
+                        Math.random() * CONFIG.BETWEEN_PAGES_JITTER_MS
+                    );
                 }
             }
 
-            console.log(`Total unique videos found: ${videoUrls.size}`);
-
-            // Clean up browser instance
-            await this.closeBrowser();
+            logger.debug(`Total unique videos found: ${videoUrls.size}`, null, {
+                correlationId: this.correlationId
+            });
 
             return Array.from(videoUrls);
         } catch (error) {
-            // Ensure browser is closed on error
-            await this.closeBrowser().catch(console.error);
-            console.error('Error getting video URLs:', error);
+            logger.error('Error getting video URLs:', error, {
+                channelUrl
+            }, {
+                correlationId: this.correlationId
+            });
             throw error;
         }
     }
 
     /**
- * Get total video count from a channel
- */
-    public static async getChannelVideoCount(channelUrl: string): Promise<number> {
+     * Get total video count from a channel
+     */
+    public async getChannelVideoCount(channelUrl: string): Promise<number> {
         try {
-            console.log(`Getting video count from: ${channelUrl}`);
+            logger.debug(`Getting video count from: ${channelUrl}`);
 
-            let url = channelUrl;
-            // Ensure we're on the videos tab
-            if (!url.includes('/videos')) {
-                url = `${url}/videos`;
-            }
+            // Ensure URL points to videos tab
+            const url = channelUrl.includes('/videos') ? channelUrl : `${channelUrl}/videos`;
 
-            const html = await this.fetchPage(url);
+            const html = await this.pageFetcher.fetchPage(url);
 
-            // Multiple patterns to extract video count from YouTube page
             const countPatterns = [
-                // Pattern 1: From meta tags
+                // Pattern 1: Meta tags
                 /"videoCountText"[^}]*"simpleText":"([\d,]+)\s*videos?"/,
                 /"videoCountText"[^}]*"accessibility"[^}]*"accessibilityData"[^}]*"label":"([\d,]+)\s*videos?"/,
                 /"videosCountText"[^}]*"text":"([\d,]+)\s*videos?"/,
-                // Pattern 2: From channel header
+                // Pattern 2: Header
                 /"header"[^}]*"videosCountText"[^}]*"text":"([\d,]+)/,
-                // Pattern 3: From stats
+                // Pattern 3: Stats
                 /"videosCountText"[^}]*"runs"[^}]*"text":"([\d,]+)/,
                 // Pattern 4: Direct text search
                 /([\d,]+)\s*videos?\s*<\/span>/i,
                 /([\d,]+)\s*videos?\s*<\/div>/i,
-                // Pattern 5: From structured data
+                // Pattern 5: Structured data
                 /"videoCount"\s*:\s*"([\d,]+)/,
                 /"videos"\s*{\s*"total"\s*:\s*([\d,]+)/,
-                // Pattern 6: Try to count video elements as fallback
+                // Pattern 6: Count video IDs as fallback
                 /"videoId":"[A-Za-z0-9_-]{11}"/g
             ];
 
             let videoCount = 0;
 
             for (const pattern of countPatterns) {
-                const match = html.match(pattern);
-                if (match) {
-                    if (pattern.toString().includes('videoId')) {
-                        // This is the fallback pattern that counts video IDs
-                        const matches = html.match(/"videoId":"[A-Za-z0-9_-]{11}"/g);
-                        if (matches) {
-                            const uniqueIds = new Set(matches.map(m => {
-                                const idMatch = m.match(/"videoId":"([A-Za-z0-9_-]{11})"/);
-                                return idMatch ? idMatch[1] : null;
-                            }).filter(Boolean));
-                            videoCount = uniqueIds.size;
-                            break;
-                        }
+                const matchResult = html.match(pattern);
+                if (matchResult) {
+                    if (pattern.source.includes('"videoId"')) {
+                        // Count unique video IDs
+                        videoCount = this.countUniqueVideoIds(html);
+                        break;
                     } else {
-                        // Extract number from matched text and remove commas
-                        const countText = match[1] || match[0].match(/([\d,]+)/)?.[0];
+                        // Extract number from match
+                        const countText = this.extractCountText(matchResult);
                         if (countText) {
                             videoCount = parseInt(countText.replace(/,/g, ''), 10);
                             break;
@@ -376,28 +426,48 @@ export class YoutubeScraperService {
                 }
             }
 
-            console.log(`Found ${videoCount} videos for channel`);
-
-            // Clean up
-            await this.closeBrowser();
-
+            logger.debug(`Found ${videoCount} videos for channel`);
             return videoCount;
         } catch (error) {
-            console.error('Error getting channel video count:', error);
-            await this.closeBrowser().catch(console.error);
+            logger.error('Error getting channel video count:', error);
             throw error;
         }
     }
 
     /**
+     * Helper to extract count text from match
+     */
+    private extractCountText(match: RegExpMatchArray): string | null {
+        if (match[1]) return match[1];
+        const firstMatch = match[0];
+        const countMatch = firstMatch.match(/([\d,]+)/);
+        return countMatch ? countMatch[1] : null;
+    }
+
+    /**
+     * Helper to count unique video IDs in HTML
+     */
+    private countUniqueVideoIds(html: string): number {
+        const matches = html.match(/"videoId":"[A-Za-z0-9_-]{11}"/g);
+        if (!matches) return 0;
+        const uniqueIds = new Set(
+            matches.map(m => {
+                const idMatch = m.match(/"videoId":"([A-Za-z0-9_-]{11})"/);
+                return idMatch ? idMatch[1] : null;
+            }).filter(Boolean)
+        );
+        return uniqueIds.size;
+    }
+
+    /**
      * Scrape all video URLs from channel with progress callback
      */
-    public static async getAllVideoUrlsWithProgress(
+    public async getAllVideoUrlsWithProgress(
         channelUrl: string,
         onProgress?: (current: number, total: number) => void
     ): Promise<string[]> {
         try {
-            console.log(`Starting to scrape videos from: ${channelUrl}`);
+            logger.debug(`Starting to scrape videos from: ${channelUrl}`);
 
             // First get total count for progress tracking
             const totalCount = await this.getChannelVideoCount(channelUrl);
@@ -416,7 +486,7 @@ export class YoutubeScraperService {
             await this.delay(2000);
 
             while (hasMoreVideos && safetyCounter < maxPages) {
-                console.log(`Fetching page ${safetyCounter + 1}...`);
+                logger.debug(`Fetching page ${safetyCounter + 1}...`);
 
                 const result = await this.scrapeChannelVideos(channelUrl, continuationToken);
 
@@ -430,31 +500,26 @@ export class YoutubeScraperService {
 
                 if (result.continuationToken && result.videoUrls.length > 0) {
                     continuationToken = result.continuationToken;
-                    console.log("Found continuation token for next page");
+                    logger.debug("Found continuation token for next page");
                 } else {
                     hasMoreVideos = false;
-                    console.log("No more videos found or no continuation token");
+                    logger.debug("No more videos found or no continuation token");
                 }
 
                 safetyCounter++;
 
                 // Add delay between pages to avoid rate limiting
                 if (hasMoreVideos) {
-                    console.log("Waiting before next page...");
+                    logger.debug("Waiting before next page...");
                     await this.delay(3000 + Math.random() * 2000); // 3-5 second delay
                 }
             }
 
-            console.log(`Total unique videos found: ${videoUrls.size}`);
-
-            // Clean up browser instance
-            await this.closeBrowser();
+            logger.debug(`Total unique videos found: ${videoUrls.size}`);
 
             return Array.from(videoUrls);
         } catch (error) {
-            // Ensure browser is closed on error
-            await this.closeBrowser().catch(console.error);
-            console.error('Error getting video URLs:', error);
+            logger.error('Error getting video URLs:', error);
             throw error;
         }
     }

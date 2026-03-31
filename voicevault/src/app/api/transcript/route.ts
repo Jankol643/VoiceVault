@@ -6,17 +6,96 @@ import * as fs from 'fs';
 import * as path from 'path';
 import os from 'os';
 import { YoutubeService } from '@/app/services/youtube.service';
+import { ProxyRotationService } from '@/app/services/proxy-rotation';
+import { logger, LoggerService } from '@/app/services/LoggerService';
 
 const execAsync = promisify(exec);
 
+// Singleton instance of ProxyRotationService
+let proxyService: ProxyRotationService | null = null;
+
+// Initialize proxy service if needed
+async function getProxyService() {
+    if (!proxyService) {
+        // Initialize with your proxy configuration
+        proxyService = new ProxyRotationService({
+            healthCheckUrl: 'https://www.youtube.com',
+            healthCheckTimeoutMs: 5000,
+            maxConcurrentChecks: 5,
+            maxRequestsPerMinute: 60,
+            maxRequestsPerHour: 1000,
+            maxConcurrentRequests: 10,
+            delayBetweenRequestsMs: 100,
+        });
+
+        // Health check proxies on startup
+        if (proxyService.getAllProxies().length > 0) {
+            await proxyService.healthCheckAllProxies();
+        }
+    }
+    return proxyService;
+}
+
+// Helper function to make requests through proxy
+async function makeRequestWithProxy<T>(
+    requestFn: () => Promise<T>,
+    options?: {
+        retryCount?: number;
+        filter?: (proxy: any) => boolean;
+    }
+): Promise<T> {
+    const proxyService = await getProxyService();
+
+    if (proxyService.getAllProxies().length === 0) {
+        // No proxies configured, make direct request
+        return await requestFn();
+    }
+
+    return await proxyService.makeRequest(
+        async (proxy) => {
+            // Set proxy environment variables for yt-dlp
+            const env = { ...process.env };
+
+            env.ALL_PROXY = `http://${proxy.ip}:${proxy.port}`;
+            env.HTTPS_PROXY = `http://${proxy.ip}:${proxy.port}`;
+            env.HTTP_PROXY = `http://${proxy.ip}:${proxy.port}`;
+
+            // Execute the command with proxy environment
+            return await requestFn();
+        },
+        {
+            retryCount: options?.retryCount || 3,
+            filter: options?.filter,
+            onProxySwitch: (oldProxy, newProxy) => {
+                const loggerService: LoggerService = new LoggerService();
+                loggerService.debug(`Switching proxy: ${oldProxy?.ip} -> ${newProxy.ip}`);
+            }
+        }
+    );
+}
+
+// Wrapper for execAsync with proxy support
+async function execWithProxy(command: string): Promise<{ stdout: string; stderr: string }> {
+    return await makeRequestWithProxy(
+        async () => {
+            return await execAsync(command);
+        },
+        {
+            retryCount: 2,
+            filter: (proxy) => proxy.metrics?.successRate > 0.7 // Only use proxies with >70% success rate
+        }
+    );
+}
+
 export async function GET(request: NextRequest) {
+    const loggerService: LoggerService = new LoggerService();
+
     try {
         const searchParams = request.nextUrl.searchParams;
         const videoInput = searchParams.get('videoId');
         const language = searchParams.get('language') || 'en';
         const format = (searchParams.get('format') as 'json' | 'srt' | 'vtt' | 'txt') || 'json';
-
-        console.log('API Request received:', { videoInput, language, format });
+        loggerService.debug('API Request received:', { videoInput, language, format });
 
         if (!videoInput) {
             return NextResponse.json(
@@ -40,16 +119,16 @@ export async function GET(request: NextRequest) {
             );
         }
 
-        console.log('Extracted video ID:', actualVideoId);
+        loggerService.debug('Extracted video ID:', actualVideoId);
 
-        // Get available transcripts first
+        // Get available transcripts first with proxy support
         const availableTranscripts = await getAvailableTranscripts(actualVideoId);
-        console.log('Available transcripts:', availableTranscripts);
+        loggerService.debug('Available transcripts:', availableTranscripts);
 
         // Check if requested language is available
         const availableLanguages = availableTranscripts.map(t => t.language_code);
         if (!availableLanguages.includes(language)) {
-            console.warn(`Language ${language} not available. Available languages: ${availableLanguages.join(', ')}`);
+            loggerService.warn(`Language ${language} not available. Available languages: ${availableLanguages.join(', ')}`);
 
             // Fallback to English if available, otherwise use first available
             const fallbackLanguage = availableLanguages.includes('en')
@@ -67,7 +146,7 @@ export async function GET(request: NextRequest) {
                 );
             }
 
-            console.log(`Falling back to ${fallbackLanguage}`);
+            loggerService.debug(`Falling back to ${fallbackLanguage}`);
             // Use fallback language with dynamic format handling
             const transcript = await downloadTranscriptWithFormatFallback(
                 actualVideoId,
@@ -78,18 +157,26 @@ export async function GET(request: NextRequest) {
             return formatResponse(transcript.content, format, actualVideoId, transcript.actualFormat);
         }
 
-        // Fetch transcript with format fallback
+        // Fetch transcript with format fallback and proxy support
         const transcript = await downloadTranscriptWithFormatFallback(
             actualVideoId,
             language,
             format
         );
 
-        console.log('Transcript fetched successfully');
+        loggerService.debug('Transcript fetched successfully');
+
+        // Log proxy stats if proxy service is being used
+        const proxyService = await getProxyService();
+        if (proxyService.getAllProxies().length > 0) {
+            const stats = proxyService.getStats();
+            loggerService.debug('Proxy pool stats:', stats);
+        }
+
         return formatResponse(transcript.content, format, actualVideoId, transcript.actualFormat);
 
     } catch (error: any) {
-        console.error('Detailed error fetching transcript:', {
+        loggerService.debug('Detailed error fetching transcript:', {
             message: error.message,
             stack: error.stack,
             code: error.code,
@@ -109,6 +196,8 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+    const loggerService: LoggerService = new LoggerService();
+
     try {
         const body = await request.json();
         const { videoId: videoInput, language = 'en', format = 'json' } = body;
@@ -129,13 +218,13 @@ export async function POST(request: NextRequest) {
             );
         }
 
-        // Get available transcripts first
+        // Get available transcripts first with proxy support
         const availableTranscripts = await getAvailableTranscripts(actualVideoId);
 
         // Check if requested language is available
         const availableLanguages = availableTranscripts.map(t => t.language_code);
         if (!availableLanguages.includes(language)) {
-            console.warn(`Language ${language} not available. Available languages: ${availableLanguages.join(', ')}`);
+            loggerService.warn(`Language ${language} not available. Available languages: ${availableLanguages.join(', ')}`);
 
             // Fallback to English if available, otherwise use first available
             const fallbackLanguage = availableLanguages.includes('en')
@@ -149,7 +238,7 @@ export async function POST(request: NextRequest) {
                 );
             }
 
-            console.log(`Falling back to ${fallbackLanguage}`);
+            loggerService.debug(`Falling back to ${fallbackLanguage}`);
             // Use fallback language with dynamic format handling
             const transcript = await downloadTranscriptWithFormatFallback(
                 actualVideoId,
@@ -160,7 +249,7 @@ export async function POST(request: NextRequest) {
             return formatResponse(transcript.content, format, actualVideoId, transcript.actualFormat);
         }
 
-        // Fetch transcript with format fallback
+        // Fetch transcript with format fallback and proxy support
         const transcript = await downloadTranscriptWithFormatFallback(
             actualVideoId,
             language,
@@ -170,7 +259,7 @@ export async function POST(request: NextRequest) {
         return formatResponse(transcript.content, format, actualVideoId, transcript.actualFormat);
 
     } catch (error: any) {
-        console.error('Error fetching transcript:', error);
+        loggerService.error('Error fetching transcript:', error);
         return NextResponse.json(
             { error: `Failed to fetch transcript: ${error.message}` },
             { status: 500 }
@@ -179,7 +268,8 @@ export async function POST(request: NextRequest) {
 }
 
 function formatResponse(transcript: string, requestedFormat: string, videoId: string, actualFormat?: string) {
-    console.log('Formatting response for requested format:', requestedFormat, 'actual format:', actualFormat);
+    const loggerService: LoggerService = new LoggerService();
+    loggerService.log('Formatting response for requested format:', requestedFormat, 'actual format:', actualFormat);
 
     try {
         // Use actual format if different from requested
@@ -208,7 +298,7 @@ function formatResponse(transcript: string, requestedFormat: string, videoId: st
             });
         }
     } catch (error: any) {
-        console.error('Error formatting response:', error);
+        loggerService.error('Error formatting response:', error);
         return NextResponse.json(
             {
                 error: `Failed to format transcript: ${error.message}`,
@@ -235,12 +325,13 @@ function getContentType(format: string): string {
 }
 
 async function getAvailableTranscripts(videoId: string): Promise<Array<{ language: string; language_code: string }>> {
+    const loggerService: LoggerService = new LoggerService();
     try {
         const command = `yt-dlp --list-subs ${videoId}`;
-        const { stdout, stderr } = await execAsync(command);
+        const { stdout, stderr } = await execWithProxy(command);
 
         if (stderr) {
-            console.warn('yt-dlp stderr:', stderr);
+            loggerService.warn('yt-dlp stderr:', stderr);
         }
 
         const lines = stdout.split('\n');
@@ -259,9 +350,9 @@ async function getAvailableTranscripts(videoId: string): Promise<Array<{ languag
 
         return transcripts;
     } catch (error: any) {
-        console.warn('Could not fetch available transcripts:', error.message);
+        loggerService.warn('Could not fetch available transcripts:', error.message);
         if (error.stderr) {
-            console.warn('Command stderr:', error.stderr);
+            loggerService.warn('Command stderr:', error.stderr);
         }
         // Return default English as fallback
         return [{ language: 'English', language_code: 'en' }];
@@ -272,7 +363,8 @@ async function downloadTranscriptWithFormatFallback(
     videoId: string,
     language: string,
     requestedFormat: string
-): Promise<{ content: string; actualFormat: string }> {
+): Promise<{ content: string; actualFormat: string } | undefined> {
+    const loggerService: LoggerService = new LoggerService();
     const tempDir = os.tmpdir();
     const outputTemplate = path.join(tempDir, `${videoId}_${language}`);
 
@@ -290,10 +382,10 @@ async function downloadTranscriptWithFormatFallback(
     ].join(' ');
 
     try {
-        const { stdout, stderr } = await execAsync(command);
+        const { stdout, stderr } = await execWithProxy(command);
 
         if (stderr && !stderr.includes('WARNING: No subtitle format found')) {
-            console.warn('yt-dlp stderr:', stderr);
+            loggerService.warn('yt-dlp stderr:', stderr);
         }
 
         // Try to find the generated file with various extensions
@@ -327,15 +419,16 @@ async function downloadTranscriptWithFormatFallback(
             return { content, actualFormat };
         }
 
-        throw new Error(`No transcript file found. Searched for formats: ${possibleExtensions.join(', ')}`);
+        loggerService.error(`No transcript file found. Searched for formats: ${possibleExtensions.join(', ')}`);
+        return undefined;
     } catch (error: any) {
-        console.error('Command execution error details:', {
+        loggerService.error('Command execution error details:', {
             message: error.message,
             stderr: error.stderr,
             stdout: error.stdout,
             code: error.code
         });
 
-        throw new Error(`Failed to download transcript: ${error.message}\nstderr: ${error.stderr || 'none'}`);
+        loggerService.error(`Failed to download transcript: ${error.message}\nstderr: ${error.stderr || 'none'}`);
     }
 }

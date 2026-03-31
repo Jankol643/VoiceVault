@@ -1,6 +1,6 @@
 // services/youtubeTranscript.service.ts
 
-import { ProxyRotationService, ProxyConfig } from './ProxyRotationService';
+import ProxyRotationService, { ProxyConfig } from '@/app/services/proxy-rotation';
 
 export interface TranscriptEntry {
     text: string;
@@ -35,7 +35,7 @@ export class YoutubeTranscriptService {
     ): Promise<TranscriptEntry[] | string> {
         const { language = 'en', format = 'json' } = options;
 
-        return this.proxyService.executeRequest(async (proxy) => {
+        return this.proxyService.makeRequest(async (proxy) => {
             const fetchOptions: RequestInit = {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -43,7 +43,7 @@ export class YoutubeTranscriptService {
             };
 
             // If proxy is specified, create an agent for Node.js fetch
-            if (proxy && proxy.host !== 'direct') {
+            if (proxy && proxy.ip !== 'direct') {
                 const agent = await this.createProxyAgent(proxy);
                 (fetchOptions as any).agent = agent; // Type assertion for node-fetch
             }
@@ -55,7 +55,7 @@ export class YoutubeTranscriptService {
 
     private async createProxyAgent(proxy: ProxyConfig) {
         const { HttpsProxyAgent } = await import('https-proxy-agent');
-        const proxyUrl = `${proxy.protocol || 'http'}://${proxy.host}:${proxy.port}`;
+        const proxyUrl = `${proxy.protocol || 'http'}://${proxy.ip}:${proxy.port}`;
         const options: any = {};
         if (proxy.username && proxy.password) {
             options.headers = {

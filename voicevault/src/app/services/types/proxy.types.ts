@@ -1,5 +1,5 @@
 export interface ProxyConfig {
-    host: string;
+    ip: string;
     port: number;
     username?: string;
     password?: string;

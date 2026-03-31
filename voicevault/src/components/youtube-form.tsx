@@ -16,9 +16,8 @@ import {
 } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Download, Loader2, X, FileText, Users } from "lucide-react";
+import { Download, Loader2, X, FileText } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { HTTP_CODE_ENUM } from "@/features/api/http-codes";
 import { YoutubeService } from "@/app/services/youtube.service";
 
 const useFormSchema = () => {
@@ -26,7 +25,7 @@ const useFormSchema = () => {
 
   return z.object({
     url: z
-      .string({ required_error: t("url.validation.required") })
+      .string({ error: t("url.validation.required") })
       .trim()
       .min(1, {
         message: t("url.validation.required"),
@@ -42,13 +41,8 @@ const useFormSchema = () => {
       .optional()
       .refine(
         (value) => {
-          if (!value) return true; // Optional field
-          return (
-            value.includes("youtube.com") &&
-            (value.includes("/channel/") ||
-              value.includes("/c/") ||
-              value.includes("/@"))
-          );
+          if (!value || value.trim() === '') return true; // Optional field
+          return YoutubeService.isValidChannelUrl(value);
         },
         { message: t("channelUrl.validation.invalid") }
       ),
@@ -86,10 +80,9 @@ export function YoutubeForm(props: { className?: string }) {
   const currentUrl = form.watch("url");
   const currentChannelUrl = form.watch("channelUrl");
   const videoId = YoutubeService.extractVideoId(currentUrl);
-  const channelIdentifier =
-    currentChannelUrl && currentChannelUrl.trim() !== ""
-      ? YoutubeService.extractVideoId(currentChannelUrl) // You might need a different function for channel IDs
-      : undefined;
+  const channelIdentifier = currentChannelUrl && currentChannelUrl.trim() !== ""
+    ? YoutubeService.extractChannelIdentifier(currentChannelUrl)
+    : undefined;
 
   const isDisabled = !form.formState.isDirty;
   const isShowClearButton = currentUrl.length > 0;
@@ -109,24 +102,6 @@ export function YoutubeForm(props: { className?: string }) {
     channelInputRef.current?.focus();
   }
 
-  async function triggerDownload(videoUrl: string, filename: string) {
-    if (typeof window === "undefined") return;
-
-    const proxyUrl = new URL("/api/download-proxy", window.location.origin);
-    proxyUrl.searchParams.append("url", videoUrl);
-    proxyUrl.searchParams.append("filename", filename);
-
-    const link = document.createElement("a");
-    link.href = proxyUrl.toString();
-    link.target = "_blank";
-    link.setAttribute("download", filename);
-    link.setAttribute("type", "application/octet-stream");
-
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  }
-
   async function downloadTranscript() {
     if (!videoId) {
       form.setError("url", {
@@ -136,8 +111,6 @@ export function YoutubeForm(props: { className?: string }) {
     }
 
     try {
-      console.log('Starting transcript download for:', videoId);
-
       // Create query parameters
       const queryParams = new URLSearchParams({
         videoId: videoId,
@@ -270,35 +243,36 @@ export function YoutubeForm(props: { className?: string }) {
       }
 
       setChannelProgress({ current: 0, total: videoIds.length });
-
-      // Download each transcript
-      for (let i = 0; i < videoIds.length; i++) {
-        const videoUrl = videoIds[i];
-        const vId = YoutubeService.extractVideoId(videoUrl) || videoUrl;
-
-        if (!vId) continue;
-
-        try {
-          const queryParams = new URLSearchParams({
-            videoId: vId,
-            language: selectedLanguage,
-            format: selectedFormat
-          });
-
-          const downloadUrl = `/api/transcript?${queryParams.toString()}`;
-          const link = document.createElement('a');
-          link.href = downloadUrl;
-          link.download = `transcript-${vId}.${selectedFormat}`;
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
-
-          await new Promise(resolve => setTimeout(resolve, 100));
-        } catch (err) {
-          console.error(`Failed to download transcript for ${vId}`, err);
-        }
-        setChannelProgress({ current: i + 1, total: videoIds.length });
-      }
+      /*
+            // Download each transcript
+            for (let i = 0; i < videoIds.length; i++) {
+              const videoUrl = videoIds[i];
+              const vId = YoutubeService.extractVideoId(videoUrl) || videoUrl;
+      
+              if (!vId) continue;
+      
+              try {
+                const queryParams = new URLSearchParams({
+                  videoId: vId,
+                  language: selectedLanguage,
+                  format: selectedFormat
+                });
+      
+                const downloadUrl = `/api/transcript?${queryParams.toString()}`;
+                const link = document.createElement('a');
+                link.href = downloadUrl;
+                link.download = `transcript-${vId}.${selectedFormat}`;
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+      
+                await new Promise(resolve => setTimeout(resolve, 100));
+              } catch (err) {
+                console.error(`Failed to download transcript for ${vId}`, err);
+              }
+              setChannelProgress({ current: i + 1, total: videoIds.length });
+            }
+              */
 
       toast.success(t("toasts.channelSuccess", { count: videoIds.length }), {
         id: "toast-success",
@@ -444,6 +418,35 @@ export function YoutubeForm(props: { className?: string }) {
     inputRef.current?.focus();
   }, []);
 
+  // Add this useEffect to your component
+  React.useEffect(() => {
+    if (currentChannelUrl && currentChannelUrl.trim() !== '') {
+      const isValid = YoutubeService.isValidChannelUrl(currentChannelUrl);
+      if (isValid) {
+        // Clear any existing errors
+        form.clearErrors('channelUrl');
+        // Show channel options
+        setShowChannelOptions(true);
+      } else {
+        // Set error if invalid
+        form.setError('channelUrl', {
+          message: t("inputs.channelUrl.validation.invalid"),
+        });
+        setShowChannelOptions(false);
+      }
+    } else {
+      // Clear error and hide options if empty
+      form.clearErrors('channelUrl');
+      setShowChannelOptions(false);
+    }
+  }, [currentChannelUrl, form, t]);
+
+  // Add this function to your component
+  const isChannelUrlValid = React.useMemo(() => {
+    if (!currentChannelUrl || currentChannelUrl.trim() === '') return false;
+    return YoutubeService.isValidChannelUrl(currentChannelUrl);
+  }, [currentChannelUrl]);
+
   return (
     <div className={cn("w-full space-y-4", props.className)}>
       {errorMessage ? (
@@ -579,6 +582,21 @@ export function YoutubeForm(props: { className?: string }) {
                           type="url"
                           ref={channelInputRef}
                           placeholder={t("inputs.channelUrl.placeholder")}
+                          onPaste={(e) => {
+                            // Get pasted text
+                            const pastedText = e.clipboardData.getData('text');
+
+                            // Validate the pasted text
+                            if (YoutubeService.isValidChannelUrl(pastedText)) {
+                              // Update the field value
+                              field.onChange(pastedText);
+
+                              // Trigger validation
+                              setTimeout(() => {
+                                form.trigger('channelUrl');
+                              }, 100);
+                            }
+                          }}
                         />
                         {isShowClearChannelButton && (
                           <Button
@@ -598,8 +616,7 @@ export function YoutubeForm(props: { className?: string }) {
               <Button
                 type="button"
                 onClick={handleChannelDownloadClick}
-                disabled={channelProcessing || !channelIdentifier}
-                className="flex items-center gap-2"
+                disabled={channelProcessing || !isChannelUrlValid} className="flex items-center gap-2"
               >
                 {channelProcessing ? (
                   <Loader2 size={16} className="animate-spin" />

@@ -57,10 +57,10 @@ export class YoutubeService {
 
         let normalized = channelString.trim();
 
-        // Remove common YouTube URL patterns
+        // Remove common YouTube URL patterns with protocols
         const urlPatterns = [
-            /^https?:\/\/(www\.)?youtube\.com\//i,
-            /^https?:\/\/youtu\.be\//i,
+            /^(https?:\/\/)?(www\.)?youtube\.com\//i,
+            /^(https?:\/\/)?youtu\.be\//i,
             /^youtube\.com\//i,
             /^youtu\.be\//i
         ];
@@ -93,7 +93,8 @@ export class YoutubeService {
 
         return this.isStandardVideoUrl(normalized) ||
             this.isShortUrl(normalized) ||
-            this.isEmbedUrl(normalized)
+            this.isEmbedUrl(normalized) ||
+            this.isVideoId(normalized);
     }
 
     /**
@@ -101,7 +102,7 @@ export class YoutubeService {
      * Format: youtube.com/watch?v=VIDEO_ID
      */
     private static isStandardVideoUrl(input: string): boolean {
-        return /^(www\.)?youtube\.com\/watch\?v=[\w-]{11}(&.*)?$/i.test(input);
+        return /^(https?:\/\/)?(www\.)?youtube\.com\/watch\?v=[\w-]{11}(&.*)?$/i.test(input);
     }
 
     /**
@@ -109,7 +110,7 @@ export class YoutubeService {
      * Format: youtu.be/VIDEO_ID
      */
     private static isShortUrl(input: string): boolean {
-        return /^youtu\.be\/[\w-]{11}(\?.*)?$/i.test(input);
+        return /^(https?:\/\/)?youtu\.be\/[\w-]{11}(\?.*)?$/i.test(input);
     }
 
     /**
@@ -117,7 +118,7 @@ export class YoutubeService {
      * Format: youtube.com/embed/VIDEO_ID
      */
     private static isEmbedUrl(input: string): boolean {
-        return /^(www\.)?youtube\.com\/embed\/[\w-]{11}(\?.*)?$/i.test(input);
+        return /^(https?:\/\/)?(www\.)?youtube\.com\/embed\/[\w-]{11}(\?.*)?$/i.test(input);
     }
 
     /**
@@ -136,10 +137,10 @@ export class YoutubeService {
 
         let normalized = videoString.trim();
 
-        // Remove common YouTube URL prefixes
+        // Remove common YouTube URL prefixes with protocols
         const urlPatterns = [
-            /^https?:\/\/(www\.)?youtube\.com\//i,
-            /^https?:\/\/youtu\.be\//i,
+            /^(https?:\/\/)?(www\.)?youtube\.com\//i,
+            /^(https?:\/\/)?youtu\.be\//i,
             /^youtube\.com\//i,
             /^youtu\.be\//i
         ];
@@ -273,5 +274,110 @@ export class YoutubeService {
         return `https://www.youtube.com/${normalized}`;
     }
 
+    // Add these methods to your existing YoutubeService class
 
+    /**
+     * Check if input is a valid YouTube channel URL or identifier
+     */
+    public static isValidChannelUrl(channelString: string): boolean {
+        if (!channelString || typeof channelString !== 'string') {
+            return false;
+        }
+
+        const normalized = this.normalizeChannelInput(channelString);
+
+        // Check if it's any valid channel format
+        return this.isChannelId(normalized) ||
+            this.isCustomUrl(normalized) ||
+            this.isHandle(normalized) ||
+            this.isLegacyUsername(normalized) ||
+            this.isFullChannelUrl(channelString);
+    }
+
+    /**
+     * Check if it's a full channel URL
+     */
+    private static isFullChannelUrl(input: string): boolean {
+        const patterns = [
+            /^(https?:\/\/)?(www\.)?youtube\.com\/(channel\/|c\/|@)[\w-]+/i,
+            /^(https?:\/\/)?(www\.)?youtube\.com\/user\/[\w-]+/i
+        ];
+
+        return patterns.some(pattern => pattern.test(input));
+    }
+
+    /**
+     * Extract channel identifier from URL
+     * Returns channel ID, handle, or custom URL path
+     */
+    public static extractChannelIdentifier(channelString: string): string | null {
+        if (!this.isValidChannelUrl(channelString)) {
+            return null;
+        }
+
+        const normalized = this.normalizeChannelInput(channelString);
+
+        // If it's already a channel ID, handle, or custom URL, return it
+        if (this.isChannelId(normalized) ||
+            this.isHandle(normalized) ||
+            this.isCustomUrl(normalized) ||
+            this.isLegacyUsername(normalized)) {
+            return normalized;
+        }
+
+        // Extract from full URL
+        const urlPatterns = [
+            /youtube\.com\/channel\/(UC[\w-]{22})/i,
+            /youtube\.com\/c\/([\w-]+)/i,
+            /youtube\.com\/@([\w-]+)/i,
+            /youtube\.com\/user\/([\w-]+)/i
+        ];
+
+        for (const pattern of urlPatterns) {
+            const match = channelString.match(pattern);
+            if (match) {
+                return match[1];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Get channel type from identifier
+     */
+    public static getChannelType(identifier: string): 'channel' | 'c' | 'handle' | 'user' | null {
+        if (this.isChannelId(identifier)) {
+            return 'channel';
+        } else if (identifier.startsWith('c/')) {
+            return 'c';
+        } else if (identifier.startsWith('@')) {
+            return 'handle';
+        } else if (identifier.startsWith('user/')) {
+            return 'user';
+        } else if (this.isLegacyUsername(identifier)) {
+            return 'user';
+        }
+        return null;
+    }
+
+    /**
+     * Convert channel identifier to API-compatible format
+     */
+    public static normalizeChannelIdentifierForApi(identifier: string): string {
+        const type = this.getChannelType(identifier);
+
+        switch (type) {
+            case 'channel':
+                return identifier; // Already UC format
+            case 'c':
+                return identifier.substring(2); // Remove 'c/'
+            case 'handle':
+                return identifier.substring(1); // Remove '@'
+            case 'user':
+                return identifier.startsWith('user/') ? identifier.substring(5) : identifier;
+            default:
+                return identifier;
+        }
+    }
 }

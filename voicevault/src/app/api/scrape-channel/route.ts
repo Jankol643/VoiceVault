@@ -13,8 +13,10 @@ export async function POST(request: NextRequest) {
             );
         }
 
+        const youtubeScraper = new YoutubeScraperService();
+
         // Scrape videos using the server-side scraper service
-        const videoUrls = await YoutubeScraperService.getAllVideoUrls(channelUrl);
+        const videoUrls = await youtubeScraper.getAllVideoUrls(channelUrl);
 
         return NextResponse.json({ videoUrls });
     } catch (error: any) {
@@ -38,7 +40,10 @@ export async function GET(request: NextRequest) {
     }
 
     try {
-        const videoUrls = await YoutubeScraperService.getAllVideoUrls(channelUrl);
+        const youtubeScraper = new YoutubeScraperService();
+
+        // Scrape videos using the server-side scraper service
+        const videoUrls = await youtubeScraper.getAllVideoUrls(channelUrl);
         return NextResponse.json({ videoUrls });
     } catch (error: any) {
         console.error('Error scraping channel:', error);

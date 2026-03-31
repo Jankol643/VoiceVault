@@ -3,6 +3,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import { createWriteStream, WriteStream } from 'fs';
+import { ProxyConfig } from '@/app/services/types/proxy.types';
 
 export enum LogLevel {
     DEBUG = 'DEBUG',
@@ -20,8 +21,9 @@ export interface LogEntry {
     data?: any;
     error?: Error;
     correlationId?: string;
-    proxy?: { host: string; port: number; protocol?: string };
+    proxy?: ProxyConfig;
     requestId?: string;
+    callerInfo?: CallerInfo;
 }
 
 export interface LoggerConfig {
@@ -32,6 +34,16 @@ export interface LoggerConfig {
     enableConsole: boolean;
     enableFile: boolean;
     serviceName: string;
+    includeCallerInfo: boolean;
+    callerInfoDepth: number;
+}
+
+export interface CallerInfo {
+    filePath: string;
+    lineNumber: number;
+    columnNumber: number | null;
+    functionName: string;
+    methodName: string;
 }
 
 export class LoggerService {
@@ -41,7 +53,7 @@ export class LoggerService {
     private currentLogFile: string = '';
     private currentFileSize: number = 0;
 
-    private constructor(config?: Partial<LoggerConfig>) {
+    constructor(config?: Partial<LoggerConfig>) {
         this.config = {
             logDir: path.join(process.cwd(), 'logs'),
             logLevel: process.env.LOG_LEVEL as LogLevel || LogLevel.INFO,
@@ -50,6 +62,8 @@ export class LoggerService {
             enableConsole: true,
             enableFile: true,
             serviceName: 'ProxyRotationService',
+            includeCallerInfo: true,
+            callerInfoDepth: 5,
             ...config
         };
 
@@ -61,6 +75,65 @@ export class LoggerService {
             LoggerService.instance = new LoggerService(config);
         }
         return LoggerService.instance;
+    }
+
+    private getCallerInfo(depth: number = 0): CallerInfo | undefined {
+        if (!this.config.includeCallerInfo) return undefined;
+
+        try {
+            const originalPrepareStackTrace = Error.prepareStackTrace;
+            Error.prepareStackTrace = (_, stack) => stack;
+
+            const error = new Error();
+            const stack = error.stack as unknown as NodeJS.CallSite[];
+
+            Error.prepareStackTrace = originalPrepareStackTrace;
+
+            // Start from depth + 3 to skip:
+            // 0: Error constructor
+            // 1: getCallerInfo
+            // 2: createLogEntry
+            // 3: debug/info/warn/error/fatal method
+            const callSiteIndex = depth + 3;
+
+            if (stack && stack.length > callSiteIndex) {
+                const callSite = stack[callSiteIndex];
+                const fileName = callSite.getFileName();
+                const lineNumber = callSite.getLineNumber();
+                const columnNumber = callSite.getColumnNumber();
+                const functionName = callSite.getFunctionName() || 'anonymous';
+                const methodName = callSite.getMethodName() || functionName;
+
+                // Only return if we have valid file information
+                if (fileName && lineNumber) {
+                    // Normalize the file path to be relative to project root
+                    let filePath = fileName;
+                    const projectRoot = process.cwd();
+
+                    if (filePath.startsWith(projectRoot)) {
+                        filePath = filePath.substring(projectRoot.length + 1);
+                    }
+
+                    // For TypeScript files compiled to JavaScript, try to show .ts extension
+                    if (filePath.endsWith('.js') && !filePath.includes('node_modules')) {
+                        const tsPath = filePath.replace(/\.js$/, '.ts');
+                        filePath = tsPath;
+                    }
+
+                    return {
+                        filePath,
+                        lineNumber,
+                        columnNumber,
+                        functionName,
+                        methodName
+                    };
+                }
+            }
+        } catch (error) {
+            // Silently fail if we can't get caller info
+        }
+
+        return undefined;
     }
 
     private async initializeLogging(): Promise<void> {
@@ -167,9 +240,16 @@ export class LoggerService {
         const correlation = entry.correlationId ? `[${entry.correlationId}]` : '';
         const requestId = entry.requestId ? `{${entry.requestId}}` : '';
         const proxyInfo = entry.proxy ?
-            `[${entry.proxy.host}:${entry.proxy.port}${entry.proxy.protocol ? `/${entry.proxy.protocol}` : ''}]` : '';
+            `[${entry.proxy.ip}:${entry.proxy.port}${entry.proxy.protocol ? `/${entry.proxy.protocol}` : ''}]` : '';
 
-        let logLine = `${timestamp} ${level} ${service}${correlation}${requestId}${proxyInfo} ${entry.message}`;
+        // Add caller info if available
+        let callerInfo = '';
+        if (entry.callerInfo) {
+            const { filePath, lineNumber, columnNumber, methodName } = entry.callerInfo;
+            callerInfo = ` [${filePath}:${lineNumber}:${columnNumber} ${methodName}()]`;
+        }
+
+        let logLine = `${timestamp} ${level} ${service}${correlation}${requestId}${proxyInfo}${callerInfo} ${entry.message}`;
 
         if (entry.data) {
             try {
@@ -187,6 +267,39 @@ export class LoggerService {
         }
 
         return logLine + '\n';
+    }
+
+    private formatMessage(message: any): string {
+        if (typeof message === 'string') {
+            return message;
+        } else if (Array.isArray(message)) {
+            return JSON.stringify(message, null, 0);
+        } else if (message instanceof Error) {
+            return message.message;
+        } else if (typeof message === 'object' && message !== null) {
+            try {
+                return JSON.stringify(message, null, 0);
+            } catch {
+                return '[Object]';
+            }
+        } else {
+            return String(message);
+        }
+    }
+
+    private createLogEntry(level: LogLevel, message: any, data?: any, context?: Partial<LogEntry>, depth: number = 0): LogEntry {
+        const formattedMessage = this.formatMessage(message);
+        const callerInfo = this.getCallerInfo(depth);
+
+        return {
+            timestamp: new Date(),
+            level,
+            service: this.config.serviceName,
+            message: formattedMessage,
+            data,
+            callerInfo,
+            ...context
+        };
     }
 
     public log(entry: LogEntry): void {
@@ -219,61 +332,32 @@ export class LoggerService {
         }
     }
 
-    public debug(message: string, data?: any, context?: Partial<LogEntry>): void {
-        this.log({
-            timestamp: new Date(),
-            level: LogLevel.DEBUG,
-            service: this.config.serviceName,
-            message,
-            data,
-            ...context
-        });
+    public debug(message: any, data?: any, context?: Partial<LogEntry>): void {
+        this.log(this.createLogEntry(LogLevel.DEBUG, message, data, context));
     }
 
-    public info(message: string, data?: any, context?: Partial<LogEntry>): void {
-        this.log({
-            timestamp: new Date(),
-            level: LogLevel.INFO,
-            service: this.config.serviceName,
-            message,
-            data,
-            ...context
-        });
+    public info(message: any, data?: any, context?: Partial<LogEntry>): void {
+        this.log(this.createLogEntry(LogLevel.INFO, message, data, context));
     }
 
-    public warn(message: string, data?: any, context?: Partial<LogEntry>): void {
-        this.log({
-            timestamp: new Date(),
-            level: LogLevel.WARN,
-            service: this.config.serviceName,
-            message,
-            data,
-            ...context
-        });
+    public warn(message: any, data?: any, context?: Partial<LogEntry>, p0?: { correlationId: string | undefined; requestId: string; proxy?: ProxyConfig; }): void {
+        this.log(this.createLogEntry(LogLevel.WARN, message, data, context));
     }
 
-    public error(message: string, error?: Error, data?: any, context?: Partial<LogEntry>): void {
-        this.log({
-            timestamp: new Date(),
-            level: LogLevel.ERROR,
-            service: this.config.serviceName,
-            message,
-            error,
-            data,
-            ...context
-        });
+    public error(message: any, error?: Error | any, data?: any, context?: Partial<LogEntry>): void {
+        const entry = this.createLogEntry(LogLevel.ERROR, message, data, context);
+        if (error) {
+            entry.error = error;
+        }
+        this.log(entry);
     }
 
-    public fatal(message: string, error?: Error, data?: any, context?: Partial<LogEntry>): void {
-        this.log({
-            timestamp: new Date(),
-            level: LogLevel.FATAL,
-            service: this.config.serviceName,
-            message,
-            error,
-            data,
-            ...context
-        });
+    public fatal(message: any, error?: Error, data?: any, context?: Partial<LogEntry>): void {
+        const entry = this.createLogEntry(LogLevel.FATAL, message, data, context);
+        if (error) {
+            entry.error = error;
+        }
+        this.log(entry);
     }
 
     public async flush(): Promise<void> {
