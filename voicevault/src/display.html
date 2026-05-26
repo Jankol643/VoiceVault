@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <title>Scraped Data Results</title>
+    <style>
+        body {
+            font-family: sans-serif;
+            padding: 20px;
+            line-height: 1.4;
+        }
+
+        .meta {
+            background: #f4f4f4;
+            padding: 10px;
+            border-radius: 4px;
+            margin-bottom: 20px;
+        }
+
+        #urlDisplay {
+            font-weight: bold;
+            color: blue;
+            word-break: break-all;
+        }
+
+        #status {
+            font-weight: bold;
+            color: orange;
+        }
+
+        #htmlOutput {
+            width: 100%;
+            height: 300px;
+            font-family: monospace;
+            margin-top: 10px;
+        }
+
+        .regex-container {
+            margin-top: 25px;
+            padding-top: 15px;
+            border-top: 2px solid #eee;
+        }
+
+        #regexInput {
+            width: 80%;
+            padding: 8px;
+            font-size: 14px;
+            font-family: monospace;
+        }
+
+        #btnRunRegex {
+            padding: 8px 15px;
+            font-size: 14px;
+            cursor: pointer;
+        }
+
+        .regex-meta {
+            margin-top: 10px;
+            font-size: 14px;
+            color: #555;
+        }
+
+        #regexError {
+            color: red;
+            font-weight: bold;
+        }
+
+        #regexHitsOutput {
+            width: 100%;
+            height: 150px;
+            font-family: monospace;
+            margin-top: 10px;
+        }
+    </style>
+</head>
+
+<body>
+    <h1>Scraped Data Results</h1>
+
+    <div class="meta">
+        <p><strong>Source URL:</strong> <span id="urlDisplay">Loading...</span></p>
+        <p><strong>Page Type:</strong> <span id="typeDisplay">Loading...</span></p>
+        <p><strong>Status:</strong> <span id="status">Initializing...</span></p>
+        <p><strong>Total Scrolls Performed:</strong> <span id="scrollCount">0</span></p>
+    </div>
+
+    <h3>Entire Page HTML Text:</h3>
+    <textarea id="htmlOutput" readonly placeholder="Waiting for script execution to finish..."></textarea>
+
+    <!-- New Regex UI Section -->
+    <div class="regex-container">
+        <h3>Regex Parser</h3>
+        <input type="text" id="regexInput"
+            placeholder="Enter regex pattern here (e.g., https://[^\s&quot;]+ or href=&quot;([^&quot;]+)&quot;)">
+        <button id="btnRunRegex">Parse HTML</button>
+
+        <div class="regex-meta">
+            <span id="regexError"></span>
+            <p><strong>Hits Found:</strong> <span id="hitCount">0</span></p>
+            <p><strong>Execution Time:</strong> <span id="executionTime">0.00</span> ms</p>
+        </div>
+
+        <h4>Matching Hits:</h4>
+        <textarea id="regexHitsOutput" readonly placeholder="Parsed matches will appear here..."></textarea>
+    </div>
+
+    <script src="display.js"></script>
+</body>
+
+</html>
