@@ -5,8 +5,10 @@
 </head>
 
 <body>
-  <input type="radio" name="pageType" value="paginated" id="radioBtnPaginated">
+  <input type="radio" name="pageType" value="pagination" id="radioBtnPaginated">
   <label for="radioBtnPaginated">Paginated</label>
+  <input type="number" name="noPages" id="maxPages">
+  <label for="maxPages">No of pages: </label>
   <input type="radio" name="pageType" value="infiniteScroll" id="radioBtnInfiniteScroll">
   <label for="radioBtnInfiniteScroll">Infinite Scroll</label>
   <button id="btnScrapePage">Scrape page for links</button>

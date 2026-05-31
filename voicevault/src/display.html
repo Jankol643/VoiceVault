@@ -84,6 +84,11 @@
         <p><strong>Total Scrolls Performed:</strong> <span id="scrollCount">0</span></p>
     </div>
 
+    <!-- Inside src/display.html, add this container anywhere near your metadata fields -->
+    <div id="downloadContainer" style="margin: 15px 0;">
+        <!-- The JS code will inject the functional download button explicitly here -->
+    </div>
+
     <h3>Entire Page HTML Text:</h3>
     <textarea id="htmlOutput" readonly placeholder="Waiting for script execution to finish..."></textarea>
 
@@ -103,7 +108,7 @@
         <h4>Matching Hits:</h4>
         <textarea id="regexHitsOutput" readonly placeholder="Parsed matches will appear here..."></textarea>
     </div>
-
+    <script src="../assets/jszip.min.js"></script>
     <script src="display.js"></script>
 </body>
 
